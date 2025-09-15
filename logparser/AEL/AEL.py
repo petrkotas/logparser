@@ -48,7 +48,11 @@ class LogParser:
         rex=[],
         keep_para=True,
     ):
-        self.logformat = log_format
+        # Accept a single format or a list of formats
+        if isinstance(log_format, list):
+            self.logformats = log_format
+        else:
+            self.logformats = [log_format]
         self.path = indir
         self.savePath = outdir
         self.rex = rex
@@ -203,26 +207,50 @@ class LogParser:
                 log = re.sub(currentRex, "<*>", log)
             return log
 
-        headers, regex = self.generate_logformat_regex(self.logformat)
-        self.df_log = self.log_to_dataframe(
-            os.path.join(self.path, self.logname), regex, headers, self.logformat
+        # Prepare regex/header pairs for all formats
+        format_regexes = []
+        for fmt in self.logformats:
+            headers, regex = self.generate_logformat_regex(fmt)
+            format_regexes.append((headers, regex, fmt))
+
+        self.df_log = self.log_to_dataframe_multi(
+            os.path.join(self.path, self.logname), format_regexes
         )
         self.df_log["Content_"] = self.df_log["Content"].map(preprocess)
 
-    def log_to_dataframe(self, log_file, regex, headers, logformat):
-        """Function to transform log file to dataframe"""
+    def log_to_dataframe_multi(self, log_file, format_regexes):
+        """Function to transform log file to dataframe, trying multiple formats per line"""
         log_messages = []
         linecount = 0
         with open(log_file, "r") as fin:
             for line in fin.readlines():
-                try:
-                    match = regex.search(line.strip())
-                    message = [match.group(header) for header in headers]
-                    log_messages.append(message)
-                    linecount += 1
-                except Exception as e:
-                    print("Skip line: " + line)
-        logdf = pd.DataFrame(log_messages, columns=headers)
+                line_stripped = line.strip()
+                matched = False
+                for headers, regex, fmt in format_regexes:
+                    m = regex.search(line_stripped)
+                    if m:
+                        try:
+                            message = [m.group(header) for header in headers]
+                            # Add the original line and the format used
+                            message_dict = {header: value for header, value in zip(headers, message)}
+                            message_dict["Content"] = line_stripped
+                            message_dict["LogFormat"] = fmt
+                            log_messages.append(message_dict)
+                            linecount += 1
+                            matched = True
+                            break
+                        except Exception as e:
+                            continue
+                if not matched:
+                    print("Skip line (no format matched): " + line)
+        # Find all unique headers used
+        all_headers = set()
+        for headers, _, _ in format_regexes:
+            all_headers.update(headers)
+        # Add Content and LogFormat columns
+        all_headers.update(["Content", "LogFormat"])
+        all_headers = list(all_headers)
+        logdf = pd.DataFrame(log_messages, columns=all_headers)
         logdf.insert(0, "LineId", None)
         logdf["LineId"] = [i + 1 for i in range(linecount)]
         return logdf
